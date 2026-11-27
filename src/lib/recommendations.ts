@@ -11,6 +11,12 @@ export const RECOMMENDED_OUTLINE = "#7c4a0b";
 const METRES_TO_FEET = 1 / 0.3048;
 /** Display size only. The recommendation does not design the column section. */
 const MARKER_METRES = 0.3;
+/**
+ * Several walls predict a column at the same corner. Predictions closer than
+ * this in plan are drawn once, keeping the higher probability.
+ * Matches prediction_column_separation_m in the training config.
+ */
+const COLUMN_SEPARATION_M = 0.8;
 
 export type ColumnRecommendation = {
   projectId: string;
@@ -72,12 +78,12 @@ export function recommendationsFor(
 ): ColumnRecommendation[] {
   const ids = [...new Set(catalog.map((row) => row.projectId))];
   if (documentName && documentName !== "Several documents" && ids.includes(documentName)) {
-    return catalog.filter((row) => row.projectId === documentName);
+    return separateClusteredColumns(catalog.filter((row) => row.projectId === documentName));
   }
   const haystack = `${filename} ${documentName}`;
   const hit = ids.sort((a, b) => b.length - a.length).find((id) => haystack.includes(id));
   if (!hit) return [];
-  return catalog.filter((row) => row.projectId === hit);
+  return separateClusteredColumns(catalog.filter((row) => row.projectId === hit));
 }
 
 export function buildRecommendedColumns(
@@ -88,7 +94,7 @@ export function buildRecommendedColumns(
   const columns: DrawElement[] = [];
   const sizeFeet = MARKER_METRES * METRES_TO_FEET;
 
-  for (const row of rows) {
+  for (const row of separateClusteredColumns(rows)) {
     const xFeet = row.xM * METRES_TO_FEET;
     const yFeet = row.yM * METRES_TO_FEET;
     const host = findHost(elements, row.wallId);
@@ -237,6 +243,25 @@ function alongText(param: number): string {
   if (param < 0) return `${value} (before the wall start)`;
   if (param > 1) return `${value} (past the wall end)`;
   return `${value} from the wall start toward the end`;
+}
+
+function separateClusteredColumns(rows: ColumnRecommendation[]): ColumnRecommendation[] {
+  const kept = new Map<string, ColumnRecommendation[]>();
+  const ranked = rows
+    .filter((row) => row.elementKind === "column")
+    .sort((left, right) => right.probability - left.probability);
+  const survivors = new Set<ColumnRecommendation>();
+  for (const row of ranked) {
+    const placed = kept.get(row.projectId) ?? [];
+    const crowded = placed.some(
+      (other) => Math.hypot(other.xM - row.xM, other.yM - row.yM) < COLUMN_SEPARATION_M,
+    );
+    if (crowded) continue;
+    placed.push(row);
+    kept.set(row.projectId, placed);
+    survivors.add(row);
+  }
+  return rows.filter((row) => row.elementKind !== "column" || survivors.has(row));
 }
 
 function findHost(elements: DrawElement[], wallId: string): DrawElement | null {
